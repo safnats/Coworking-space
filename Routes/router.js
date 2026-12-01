@@ -12,6 +12,7 @@ const jwtMiddleware=require('../middleware/jwtmiddleware')
 
 router.post('/register',usercontroller.registerController )
 router.post('/login',usercontroller.loginController )
+router.post('/google-auth',usercontroller.googleAuthController )
 router.post('/workspace',jwtMiddleware,spacecontroller.addspaceController)
 router.get('/get-all',jwtMiddleware,spacecontroller.getallWworkspaceController )
 router.get('/get-home',spacecontroller.getHomeworkspaceController)

@@ -1,88 +1,162 @@
 const jwt = require("jsonwebtoken");
-const users=require('../models/userModel')
+const { OAuth2Client } = require("google-auth-library");
+const users = require('../models/userModel');
 
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const findUserByEmail = (email) =>
+  users.findOne({ email: { $regex: new RegExp(`^${escapeRegex(email)}$`, "i") } });
 
+const sanitizeUser = (userDoc) => {
+  const userObj = userDoc.toObject ? userDoc.toObject() : { ...userDoc };
+  delete userObj.password;
+  return userObj;
+};
 
+exports.registerController = async (req, res) => {
+  const { name, email, password } = req.body;
 
+  if (!name || !email || !password) {
+    return res.status(400).json("Please fill all required fields");
+  }
 
+  const normalizedEmail = email.trim().toLowerCase();
 
-
-
-exports.registerController=async( req,res)=>{
-    console.log("inside registercontroller");
-
-  
-
-    
-    
-    const {name,email, password}=req.body
-
-    console.log(req.body);
-    
-    console.log(name,email, password);
-    
-
-
-    try {
-
-
-
-        const ExistingUser= await users.findOne({email})
-        if(ExistingUser){
-            res.status(409).json("user already Exist")
-        }else{
-            const newUser= new users({username:name,email,password})
-            await newUser.save()
-            res.status(200).json(newUser)
-        }
-        
-    } catch (err) {
-        res.status(400).json(err)
-
-        
+  try {
+    const ExistingUser = await findUserByEmail(normalizedEmail);
+    if (ExistingUser) {
+      return res.status(409).json("user already Exist");
     }
 
+    const newUser = new users({
+      username: name.trim(),
+      email: normalizedEmail,
+      password,
+      authProvider: "local"
+    });
+    await newUser.save();
+    return res.status(200).json(sanitizeUser(newUser));
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json("user already Exist");
+    }
+    return res.status(400).json(err.message || "Registration failed");
+  }
+};
 
-    
-}
+exports.loginController = async (req, res) => {
+  const { email, password } = req.body;
 
+  if (!email || !password) {
+    return res.status(400).json("Email and password are required");
+  }
 
-exports.loginController=async( req,res)=>{
-console.log("inside logincontroller");
+  const normalizedEmail = email.trim().toLowerCase();
 
-const {email,password}=req.body
-
-
-
-
-
-try {
-    const ExistingUser= await users.findOne({email})
-if(ExistingUser){
-        if(ExistingUser.password == password){
-            //token
-  const token = jwt.sign({ userEmail: ExistingUser.email,role:ExistingUser.role },process.env.jwt_password)
-       res.status(200).json({user:ExistingUser,token})
-
-        }
-
-    
-    else{
-        res.status(404).json("invalid email/password")
+  try {
+    const ExistingUser = await findUserByEmail(normalizedEmail);
+    if (!ExistingUser) {
+      return res.status(401).json("account not exist");
     }
 
-}
-else{
-    res.status(401).json("account not exist")
-}
-}
- catch (err) {
-res.status(500).json(err)
+    if (!ExistingUser.password) {
+      return res.status(401).json("This account uses Google Sign-In. Please continue with Google.");
+    }
 
-}
+    if (ExistingUser.password == password) {
+      const token = jwt.sign(
+        { userId: ExistingUser._id, userEmail: ExistingUser.email, role: ExistingUser.role },
+        process.env.jwt_password
+      );
+      return res.status(200).json({ user: sanitizeUser(ExistingUser), token });
+    }
 
-}
+    return res.status(401).json("invalid email/password");
+  } catch (err) {
+    return res.status(500).json(err.message || "Login failed");
+  }
+};
+
+exports.googleAuthController = async (req, res) => {
+  const idToken = req.body?.credential || req.body?.idToken;
+
+  if (!idToken || typeof idToken !== "string") {
+    return res.status(400).json("Google ID token is required");
+  }
+
+  const googleClientId = process.env.GOOGLE_CLIENT_ID;
+  if (!googleClientId) {
+    return res.status(500).json("Google authentication is not configured on the server");
+  }
+
+  try {
+    const client = new OAuth2Client(googleClientId);
+    const ticket = await client.verifyIdToken({
+      idToken,
+      audience: googleClientId
+    });
+    const payload = ticket.getPayload();
+
+    if (!payload || !payload.email || !payload.email_verified) {
+      return res.status(401).json("Google account email is not verified");
+    }
+
+    const normalizedEmail = payload.email.trim().toLowerCase();
+    const googleName = (payload.name || normalizedEmail.split("@")[0]).trim();
+    const googlePicture = payload.picture || "";
+    const googleId = payload.sub;
+
+    let user = await findUserByEmail(normalizedEmail);
+
+    if (user) {
+      let modified = false;
+      if (!user.googleId) {
+        user.googleId = googleId;
+        modified = true;
+      }
+      const targetProvider = user.password ? "both" : "google";
+      if (user.authProvider !== targetProvider) {
+        user.authProvider = targetProvider;
+        modified = true;
+      }
+      if (!user.profile && googlePicture) {
+        user.profile = googlePicture;
+        modified = true;
+      }
+      if (modified) {
+        await user.save();
+      }
+    } else {
+      try {
+        user = new users({
+          username: googleName,
+          email: normalizedEmail,
+          googleId,
+          authProvider: "google",
+          profile: googlePicture,
+          role: "user"
+        });
+        await user.save();
+      } catch (saveErr) {
+        if (saveErr.code === 11000) {
+          user = await findUserByEmail(normalizedEmail);
+        } else {
+          throw saveErr;
+        }
+      }
+    }
+
+    const token = jwt.sign(
+      { userId: user._id, userEmail: user.email, role: user.role },
+      process.env.jwt_password
+    );
+
+    return res.status(200).json({ user: sanitizeUser(user), token });
+  } catch (error) {
+    console.error("Google authentication failed:", error.message);
+    return res.status(401).json("Invalid or expired Google token");
+  }
+};
 
 exports.getAllUserscontroller = async (req, res) => {
   try {

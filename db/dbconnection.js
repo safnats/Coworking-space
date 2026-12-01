@@ -2,15 +2,10 @@ const mongoose=require('mongoose')
 
 
 const CONNECTION_STRING=process.env.Connection_string
-console.log('Mongo URI:',CONNECTION_STRING);  
 
-
-mongoose.connect(CONNECTION_STRING).then(res=>{
+mongoose.connect(CONNECTION_STRING).then(()=>{
     console.log("mongoDB atlas connected to server");
-    
-}).btch(err=>{
+}).catch(err=>{
     console.log("connection failed");
-    console.log(err);
-    
-    
+    console.log(err.message);
 })

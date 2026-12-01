@@ -13,7 +13,18 @@ const userschema= new mongoose.Schema({
     },
     password:{
         type:String,
-        required:true
+        required:function(){
+            return this.authProvider !== "google";
+        }
+    },
+    googleId:{
+        type:String,
+        default:""
+    },
+    authProvider:{
+        type:String,
+        enum:["local","google","both"],
+        default:"local"
     },
         bio:{
         type:String,
