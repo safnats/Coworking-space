@@ -5,6 +5,7 @@ const booking = require('../models/BookingModel');
 const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
 
 
+
 exports.addbookingcontroller=async(req,res)=>{
   console.log("inside addbookingcontroller");
      const{phone,location,date,duration,price}=req.body
